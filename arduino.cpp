@@ -1,325 +1,347 @@
-```cpp
 #include <Arduino.h>
 #include <Servo.h>
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
 
-    namespace BatmobilConfig
+// --- Configurações Gerais do Batmóvel ---
+namespace BatmobilConfig
 {
-
-    const int PIN_LED_FAROL_L = 2;
-    const int PIN_LED_FAROL_R = 3;
-    const int PIN_LED_LANTERNA_L = 4;
-    const int PIN_LED_LANTERNA_R = 5;
+    // Pinos dos LEDs
+    const int PIN_LED_FAROL_ESQUERDO = 2;
+    const int PIN_LED_FAROL_DIREITO = 3;
+    const int PIN_LED_LANTERNA_ESQUERDA = 4;
+    const int PIN_LED_LANTERNA_DIREITA = 5;
     const int PIN_LED_TURBO = 6;
     const int PIN_LED_CABINE = 7;
 
+    // Pinos dos Botões
     const int PIN_BOTAO_CABINE = 8;
     const int PIN_BOTAO_IGNICAO = 9;
 
+    // Pinos de Atuadores
     const int PIN_SERVO_CABINE = 10;
     const int PIN_BUZZER = 11;
 
-    const int PIN_MOTOR_ENA = 5;
-    const int PIN_MOTOR_IN1 = 12;
-    const int PIN_MOTOR_IN2 = 13;
+    // Pinos do Controlador do Motor (Ponte H)
+    const int PIN_MOTOR_ENA = 5;  // Pino de Velocidade (PWM)
+    const int PIN_MOTOR_IN1 = 12; // Pino de Direção 1
+    const int PIN_MOTOR_IN2 = 13; // Pino de Direção 2
 
-    const int PIN_SENSOR_TRIG = A0;
-    const int PIN_SENSOR_ECHO = A1;
+    // Pinos do Sensor Ultrassônico
+    const int PIN_SENSOR_TRIG = A0; // Pino Trigger
+    const int PIN_SENSOR_ECHO = A1; // Pino Echo
 
-    const uint8_t LCD_ADDR = 0x27;
-    const uint8_t LCD_COLS = 16;
-    const uint8_t LCD_ROWS = 2;
+    // Configurações do Display LCD I2C
+    const uint8_t LCD_ADDR = 0x27; // Endereço I2C do LCD
+    const uint8_t LCD_COLS = 16;   // Colunas
+    const uint8_t LCD_ROWS = 2;    // Linhas
 
-    const long DEBOUNCE_DELAY = 50;
-    const long TEMPO_PARA_TURBO = 10000;
-    const long TEMPO_PARA_STEALTH = 20000;
+    // Configurações de Tempo
+    const long ATRASO_DEBOUNCE = 50;  // Tempo (ms) para evitar clique duplo
+    const long TEMPO_PARA_TURBO = 10000;  // Tempo (ms) para ativar o turbo
+    const long TEMPO_PARA_STEALTH = 20000; // Tempo (ms) para ativar modo furtivo
 
+    // Configurações de Velocidade (0 a 255)
     const int VELOCIDADE_BASE = 180;
     const int VELOCIDADE_TURBO = 255;
-    const int VELOCIDADE_STEALTH = 100;
+    const int VELOCIDADE_STEALTH = 100; // Modo Furtivo
 
-    const int DISTANCIA_OBSTACULO = 20;
-    const long TEMPO_RE = 500;
-    const long TEMPO_GIRAR = 700;
+    // Configurações de Desvio de Obstáculo
+    const int DISTANCIA_OBSTACULO = 20; // Distância (cm) para desviar
+    const long TEMPO_MARCHA_RE = 500;   // Tempo (ms) dando ré
+    const long TEMPO_GIRAR = 700;       // Tempo (ms) girando
 }
 
-class Button
+// --- Classe para controlar um Botão com Debounce ---
+class Botao
 {
 private:
-    int pin;
-    bool lastState;
-    bool currentState;
-    unsigned long lastDebounceTime;
+    int pino;
+    bool ultimoEstado;
+    bool estadoAtual;
+    unsigned long ultimoTempoDebounce;
 
 public:
-    Button(int p) : pin(p), lastState(HIGH), currentState(HIGH), lastDebounceTime(0) {}
+    Botao(int p) : pino(p), ultimoEstado(HIGH), estadoAtual(HIGH), ultimoTempoDebounce(0) {}
 
-    void init()
+    void inicializar()
     {
-        pinMode(pin, INPUT_PULLUP);
+        pinMode(pino, INPUT_PULLUP);
     }
 
-    bool isPressed()
+    bool foiPressionado()
     {
-        bool reading = digitalRead(pin);
-        if (reading != lastState)
+        bool leitura = digitalRead(pino);
+        if (leitura != ultimoEstado)
         {
-            lastDebounceTime = millis();
+            ultimoTempoDebounce = millis();
         }
 
-        if ((millis() - lastDebounceTime) > BatmobilConfig::DEBOUNCE_DELAY)
+        if ((millis() - ultimoTempoDebounce) > BatmobilConfig::ATRASO_DEBOUNCE)
         {
-            if (reading != currentState)
+            if (leitura != estadoAtual)
             {
-                currentState = reading;
-                if (currentState == LOW)
+                estadoAtual = leitura;
+                if (estadoAtual == LOW)
                 {
-                    return true;
+                    return true; // Botão foi pressionado
                 }
             }
         }
-        lastState = reading;
-        return false;
+        ultimoEstado = leitura;
+        return false; // Botão não foi pressionado
     }
 };
 
-class MotorController
+// --- Classe para controlar os Motores DC ---
+class ControladorMotor
 {
 private:
-    int pinEna, pinIn1, pinIn2;
+    int pinoEna, pinoIn1, pinoIn2;
 
 public:
-    MotorController(int ena, int in1, int in2)
-        : pinEna(ena), pinIn1(in1), pinIn2(in2) {}
+    ControladorMotor(int ena, int in1, int in2)
+        : pinoEna(ena), pinoIn1(in1), pinoIn2(in2) {}
 
-    void init()
+    void inicializar()
     {
-        pinMode(pinEna, OUTPUT);
-        pinMode(pinIn1, OUTPUT);
-        pinMode(pinIn2, OUTPUT);
-        stop();
+        pinMode(pinoEna, OUTPUT);
+        pinMode(pinoIn1, OUTPUT);
+        pinMode(pinoIn2, OUTPUT);
+        parar();
     }
 
-    void setSpeed(int speed)
+    void definirVelocidade(int velocidade)
     {
-        analogWrite(pinEna, constrain(speed, 0, 255));
+        // Garante que a velocidade esteja entre 0 e 255
+        analogWrite(pinoEna, constrain(velocidade, 0, 255));
     }
 
-    void forward()
+    void paraFrente()
     {
-        digitalWrite(pinIn1, HIGH);
-        digitalWrite(pinIn2, LOW);
+        digitalWrite(pinoIn1, HIGH);
+        digitalWrite(pinoIn2, LOW);
     }
 
-    void reverse()
+    void paraTras()
     {
-        digitalWrite(pinIn1, LOW);
-        digitalWrite(pinIn2, HIGH);
+        digitalWrite(pinoIn1, LOW);
+        digitalWrite(pinoIn2, HIGH);
     }
 
-    void stop()
+    void parar()
     {
-        digitalWrite(pinIn1, LOW);
-        digitalWrite(pinIn2, LOW);
-        setSpeed(0);
+        digitalWrite(pinoIn1, LOW);
+        digitalWrite(pinoIn2, LOW);
+        definirVelocidade(0);
     }
 
-    void turnLeft()
+    void virarEsquerda()
     {
-        digitalWrite(pinIn1, LOW);
-        digitalWrite(pinIn2, HIGH);
+        // Para o protótipo, virar pode ser dar ré em um lado
+        // ou simplesmente girar no eixo.
+        // Esta implementação faz o carro girar (marcha à ré)
+        digitalWrite(pinoIn1, LOW);
+        digitalWrite(pinoIn2, HIGH);
     }
 };
 
-class LightingSystem
+// --- Classe para controlar todas as Luzes ---
+class SistemaLuzes
 {
 private:
-    int pins[6];
-    bool stealthActive;
+    // Array de pinos: [FarolE, FarolD, LanternaE, LanternaD, Turbo, Cabine]
+    int pinos[6];
+    bool modoFurtivoAtivo;
 
 public:
-    LightingSystem(int pFL, int pFR, int pTL, int pTR, int pTurbo, int pCabin)
-        : pins{pFL, pFR, pTL, pTR, pTurbo, pCabin}, stealthActive(false) {}
+    SistemaLuzes(int pFL, int pFR, int pTL, int pTR, int pTurbo, int pCabin)
+        : pinos{pFL, pFR, pTL, pTR, pTurbo, pCabin}, modoFurtivoAtivo(false) {}
 
-    void init()
+    void inicializar()
     {
-        for (int pin : pins)
+        for (int pino : pinos)
         {
-            pinMode(pin, OUTPUT);
-            digitalWrite(pin, LOW);
+            pinMode(pino, OUTPUT);
+            digitalWrite(pino, LOW);
         }
     }
 
-    void setHeadlights(bool on)
+    void definirFarois(bool ligado)
     {
-        if (stealthActive)
-            return;
-        digitalWrite(pins[0], on);
-        digitalWrite(pins[1], on);
+        if (modoFurtivoAtivo) return; // Não liga no modo furtivo
+        digitalWrite(pinos[0], ligado);
+        digitalWrite(pinos[1], ligado);
     }
 
-    void setTaillights(bool on)
+    void definirLanternas(bool ligado)
     {
-        if (stealthActive)
-            return;
-        digitalWrite(pins[2], on);
-        digitalWrite(pins[3], on);
+        if (modoFurtivoAtivo) return;
+        digitalWrite(pinos[2], ligado);
+        digitalWrite(pinos[3], ligado);
     }
 
-    void setTurboLight(bool on)
+    void definirLuzTurbo(bool ligado)
     {
-        if (stealthActive)
-            return;
-        digitalWrite(pins[4], on);
+        if (modoFurtivoAtivo) return;
+        digitalWrite(pinos[4], ligado);
     }
 
-    void setCabinLight(bool on)
+    void definirLuzCabine(bool ligado)
     {
-        if (stealthActive)
-            return;
-        digitalWrite(pins[5], on);
+        if (modoFurtivoAtivo) return;
+        digitalWrite(pinos[5], ligado);
     }
 
-    void setStealthMode(bool on)
+    void definirModoFurtivo(bool ligado)
     {
-        stealthActive = on;
-        allOff();
+        modoFurtivoAtivo = ligado;
+        desligarTudo(); // Desliga todas as luzes ao entrar no modo
     }
 
-    void allOff()
+    void desligarTudo()
     {
-        for (int pin : pins)
+        for (int pino : pinos)
         {
-            digitalWrite(pin, LOW);
+            digitalWrite(pino, LOW);
         }
     }
 };
 
-class CabinControl
+// --- Classe para controlar a Cabine (Servo + LED) ---
+class ControleCabine
 {
 private:
     Servo servo;
-    int pinServo;
-    int pinLed;
-    bool isOpen;
+    int pinoServo;
+    int pinoLed;
+    bool estaAberta;
 
 public:
-    CabinControl(int pServo, int pLed)
-        : pinServo(pServo), pinLed(pLed), isOpen(false) {}
+    ControleCabine(int pServo, int pLed)
+        : pinoServo(pServo), pinoLed(pLed), estaAberta(false) {}
 
-    void init(LightingSystem &lights)
+    void inicializar(SistemaLuzes &luzes)
     {
-        servo.attach(pinServo);
-        pinMode(pinLed, OUTPUT);
-        update(lights);
+        servo.attach(pinoServo);
+        pinMode(pinoLed, OUTPUT); // O pino do LED da cabine é gerenciado aqui
+        atualizar(luzes);
     }
 
-    void toggle(LightingSystem &lights)
+    void alternar(SistemaLuzes &luzes)
     {
-        isOpen = !isOpen;
-        update(lights);
+        estaAberta = !estaAberta;
+        atualizar(luzes);
     }
 
-    void update(LightingSystem &lights)
+    void atualizar(SistemaLuzes &luzes)
     {
-        servo.write(isOpen ? 90 : 0);
-        lights.setCabinLight(isOpen);
+        servo.write(estaAberta ? 90 : 0); // 90 graus = aberta, 0 = fechada
+        luzes.definirLuzCabine(estaAberta);
     }
 
-    bool getIsOpen() const
+    bool getEstaAberta() const
     {
-        return isOpen;
+        return estaAberta;
     }
 };
 
-class SoundSystem
+// --- Classe para controlar o Buzzer ---
+class SistemaSom
 {
 private:
-    int pinBuzzer;
+    int pinoBuzzer;
 
 public:
-    SoundSystem(int pin) : pinBuzzer(pin) {}
+    SistemaSom(int pino) : pinoBuzzer(pino) {}
 
-    void init()
+    void inicializar()
     {
-        pinMode(pinBuzzer, OUTPUT);
+        pinMode(pinoBuzzer, OUTPUT);
     }
 
-    void playIgnition()
+    void tocarIgnicao()
     {
-        tone(pinBuzzer, 100, 300);
+        tone(pinoBuzzer, 100, 300);
         delay(350);
-        tone(pinBuzzer, 300, 500);
+        tone(pinoBuzzer, 300, 500);
     }
 
-    void playTurbo()
+    void tocarTurbo()
     {
-        tone(pinBuzzer, 800, 150);
+        tone(pinoBuzzer, 800, 150);
         delay(160);
-        tone(pinBuzzer, 1200, 300);
+        tone(pinoBuzzer, 1200, 300);
     }
 
-    void playReverse()
+    void tocarMarchaRe()
     {
-        tone(pinBuzzer, 1000, 150);
+        tone(pinoBuzzer, 1000, 150);
     }
 
-    void playBeep()
+    void tocarBeep()
     {
-        tone(pinBuzzer, 1500, 100);
+        tone(pinoBuzzer, 1500, 100);
     }
 };
 
-class ObstacleSensor
+// --- Classe para o Sensor de Obstáculo (Ultrassônico) ---
+class SensorObstaculo
 {
 private:
-    int pinTrig, pinEcho;
-    unsigned long lastPingTime;
-    long distance;
+    int pinoTrig, pinoEcho;
+    unsigned long ultimoTempoPing;
+    long distancia;
 
 public:
-    ObstacleSensor(int trig, int echo)
-        : pinTrig(trig), pinEcho(echo), lastPingTime(0), distance(999) {}
+    SensorObstaculo(int trig, int echo)
+        : pinoTrig(trig), pinoEcho(echo), ultimoTempoPing(0), distancia(999) {}
 
-    void init()
+    void inicializar()
     {
-        pinMode(pinTrig, OUTPUT);
-        pinMode(pinEcho, INPUT);
+        pinMode(pinoTrig, OUTPUT);
+        pinMode(pinoEcho, INPUT);
     }
 
-    void update()
+    void atualizar()
     {
-        if (millis() - lastPingTime > 60)
+        // Faz uma nova leitura a cada 60ms
+        if (millis() - ultimoTempoPing > 60)
         {
-            digitalWrite(pinTrig, LOW);
+            digitalWrite(pinoTrig, LOW);
             delayMicroseconds(2);
-            digitalWrite(pinTrig, HIGH);
+            digitalWrite(pinoTrig, HIGH);
             delayMicroseconds(10);
-            digitalWrite(pinTrig, LOW);
+            digitalWrite(pinoTrig, LOW);
 
-            long duration = pulseIn(pinEcho, HIGH, 25000);
-            distance = duration > 0 ? (duration * 0.034 / 2) : 999;
-            lastPingTime = millis();
+            // Mede o tempo de retorno do pulso (em microsegundos)
+            // Limita o tempo de espera para 25000 microssegundos
+            long duracao = pulseIn(pinoEcho, HIGH, 25000); 
+
+            // Calcula a distância em cm
+            // (duração * velocidade_som / 2) -> (duração * 0.034 / 2)
+            distancia = duracao > 0 ? (duracao * 0.034 / 2) : 999;
+            ultimoTempoPing = millis();
         }
     }
 
-    long getDistance() const
+    long obterDistancia() const
     {
-        return distance;
+        return distancia;
     }
 };
 
-class StatusDisplay
+// --- Classe para controlar o Display LCD ---
+class MonitorStatus
 {
 private:
     LiquidCrystal_I2C lcd;
 
 public:
-    StatusDisplay(uint8_t addr, uint8_t cols, uint8_t rows)
+    MonitorStatus(uint8_t addr, uint8_t cols, uint8_t rows)
         : lcd(addr, cols, rows) {}
 
-    void init()
+    void inicializar()
     {
         lcd.init();
         lcd.backlight();
@@ -330,261 +352,284 @@ public:
         lcd.print("Pronto.");
     }
 
-    void printStatus(const String &line1, const String &line2)
+    void imprimirStatus(const String &linha1, const String &linha2)
     {
         lcd.clear();
         lcd.setCursor(0, 0);
-        lcd.print(line1);
+        lcd.print(linha1);
         lcd.setCursor(0, 1);
-        lcd.print(line2);
+        lcd.print(linha2);
     }
 
-    void clear()
+    void limpar()
     {
         lcd.clear();
     }
 };
 
+// --- Classe Principal do Batmóvel (Máquina de Estados) ---
 class Batmobil
 {
 private:
-    enum class CarState
+    // Define os estados possíveis do carro
+    enum class EstadoCarro
     {
-        OFF,
-        RUNNING,
+        DESLIGADO,
+        LIGADO, // Andando normal
         TURBO,
-        STEALTH,
-        AVOIDING
+        FURTIVO,
+        DESVIANDO // Desviando de obstáculo
     };
-    enum class AvoidState
+
+    // Define os passos da manobra de desvio
+    enum class EstadoDesvio
     {
-        START,
-        REVERSING,
-        TURNING,
-        RESUMING
+        INICIO,
+        INDO_PARA_TRAS,
+        VIRANDO,
+        RETOMANDO
     };
 
-    CarState currentState;
-    AvoidState currentAvoidState;
-    unsigned long stateStartTime;
-    unsigned long avoidStepTime;
+    EstadoCarro estadoAtual;
+    EstadoDesvio estadoDesvioAtual;
+    unsigned long tempoInicioEstado; // Marca quando o estado atual começou
+    unsigned long tempoPassoDesvio; // Marca o tempo de cada passo do desvio
 
-    MotorController motors;
-    LightingSystem lights;
-    CabinControl cabin;
-    SoundSystem sound;
-    ObstacleSensor sensor;
-    StatusDisplay display;
-    Button ignitionButton;
-    Button cabinButton;
+    // Objetos que representam o hardware
+    ControladorMotor motores;
+    SistemaLuzes luzes;
+    ControleCabine cabine;
+    SistemaSom som;
+    SensorObstaculo sensor;
+    MonitorStatus tela;
+    Botao botaoIgnicao;
+    Botao botaoCabine;
 
 public:
-    Batmobil() : currentState(CarState::OFF),
-                 currentAvoidState(AvoidState::START),
-                 stateStartTime(0),
-                 avoidStepTime(0),
-                 motors(BatmobilConfig::PIN_MOTOR_ENA, BatmobilConfig::PIN_MOTOR_IN1, BatmobilConfig::PIN_MOTOR_IN2),
-                 lights(BatmobilConfig::PIN_LED_FAROL_L, BatmobilConfig::PIN_LED_FAROL_R,
-                        BatmobilConfig::PIN_LED_LANTERNA_L, BatmobilConfig::PIN_LED_LANTERNA_R,
+    Batmobil() : estadoAtual(EstadoCarro::DESLIGADO),
+                 estadoDesvioAtual(EstadoDesvio::INICIO),
+                 tempoInicioEstado(0),
+                 tempoPassoDesvio(0),
+                 motores(BatmobilConfig::PIN_MOTOR_ENA, BatmobilConfig::PIN_MOTOR_IN1, BatmobilConfig::PIN_MOTOR_IN2),
+                 luzes(BatmobilConfig::PIN_LED_FAROL_ESQUERDO, BatmobilConfig::PIN_LED_FAROL_DIREITO,
+                        BatmobilConfig::PIN_LED_LANTERNA_ESQUERDA, BatmobilConfig::PIN_LED_LANTERNA_DIREITA,
                         BatmobilConfig::PIN_LED_TURBO, BatmobilConfig::PIN_LED_CABINE),
-                 cabin(BatmobilConfig::PIN_SERVO_CABINE, BatmobilConfig::PIN_LED_CABINE),
-                 sound(BatmobilConfig::PIN_BUZZER),
+                 cabine(BatmobilConfig::PIN_SERVO_CABINE, BatmobilConfig::PIN_LED_CABINE),
+                 som(BatmobilConfig::PIN_BUZZER),
                  sensor(BatmobilConfig::PIN_SENSOR_TRIG, BatmobilConfig::PIN_SENSOR_ECHO),
-                 display(BatmobilConfig::LCD_ADDR, BatmobilConfig::LCD_COLS, BatmobilConfig::LCD_ROWS),
-                 ignitionButton(BatmobilConfig::PIN_BOTAO_IGNICAO),
-                 cabinButton(BatmobilConfig::PIN_BOTAO_CABINE)
+                 tela(BatmobilConfig::LCD_ADDR, BatmobilConfig::LCD_COLS, BatmobilConfig::LCD_ROWS),
+                 botaoIgnicao(BatmobilConfig::PIN_BOTAO_IGNICAO),
+                 botaoCabine(BatmobilConfig::PIN_BOTAO_CABINE)
     {
     }
 
-    void init()
+    // Chamado no setup()
+    void inicializar()
     {
         Serial.begin(9600);
-        motors.init();
-        lights.init();
-        cabin.init(lights);
-        sound.init();
-        sensor.init();
-        display.init();
-        ignitionButton.init();
-        cabinButton.init();
+        motores.inicializar();
+        luzes.inicializar();
+        cabine.inicializar(luzes);
+        som.inicializar();
+        sensor.inicializar();
+        tela.inicializar();
+        botaoIgnicao.inicializar();
+        botaoCabine.inicializar();
     }
 
-    void update()
+    // Chamado no loop()
+    void atualizar()
     {
-        handleInputs();
-        sensor.update();
+        // 1. Sempre verifica os botões
+        processarEntradas();
+        // 2. Sempre atualiza a leitura do sensor
+        sensor.atualizar();
 
-        unsigned long now = millis();
-        unsigned long timeInState = now - stateStartTime;
+        unsigned long agora = millis();
+        unsigned long tempoNoEstado = agora - tempoInicioEstado;
 
-        switch (currentState)
+        // 3. Executa a lógica baseada no estado atual
+        switch (estadoAtual)
         {
-        case CarState::OFF:
+        case EstadoCarro::DESLIGADO:
+            // Não faz nada
             break;
 
-        case CarState::RUNNING:
-            if (timeInState >= BatmobilConfig::TEMPO_PARA_TURBO)
+        case EstadoCarro::LIGADO:
+            // Se ficou tempo suficiente no modo LIGADO, ativa o TURBO
+            if (tempoNoEstado >= BatmobilConfig::TEMPO_PARA_TURBO)
             {
-                setState(CarState::TURBO);
+                definirEstado(EstadoCarro::TURBO);
             }
             else
             {
-                checkForObstacle();
+                verificarObstaculo();
             }
             break;
 
-        case CarState::TURBO:
-            if (timeInState >= BatmobilConfig::TEMPO_PARA_STEALTH)
+        case EstadoCarro::TURBO:
+            // Se ficou tempo suficiente no modo TURBO, ativa o FURTIVO
+            if (tempoNoEstado >= BatmobilConfig::TEMPO_PARA_STEALTH)
             {
-                setState(CarState::STEALTH);
+                definirEstado(EstadoCarro::FURTIVO);
             }
             else
             {
-                checkForObstacle();
+                verificarObstaculo();
             }
             break;
 
-        case CarState::STEALTH:
-            checkForObstacle();
+        case EstadoCarro::FURTIVO:
+            verificarObstaculo();
             break;
 
-        case CarState::AVOIDING:
-            runAvoidanceManeuver(now);
+        case EstadoCarro::DESVIANDO:
+            executarManobraDesvio(agora);
             break;
         }
     }
 
 private:
-    void handleInputs()
+    void processarEntradas()
     {
-        if (ignitionButton.isPressed())
+        if (botaoIgnicao.foiPressionado())
         {
-            toggleIgnition();
+            alternarIgnicao();
         }
-        if (cabinButton.isPressed())
+        if (botaoCabine.foiPressionado())
         {
-            cabin.toggle(lights);
-            display.printStatus("Batmobil", cabin.getIsOpen() ? "Cabine aberta" : "Cabine fechada");
+            cabine.alternar(luzes);
+            tela.imprimirStatus("Batmobil", cabine.getEstaAberta() ? "Cabine aberta" : "Cabine fechada");
         }
     }
 
-    void toggleIgnition()
+    void alternarIgnicao()
     {
-        if (currentState == CarState::OFF)
+        if (estadoAtual == EstadoCarro::DESLIGADO)
         {
-            setState(CarState::RUNNING);
+            definirEstado(EstadoCarro::LIGADO);
         }
         else
         {
-            setState(CarState::OFF);
+            definirEstado(EstadoCarro::DESLIGADO);
         }
     }
 
-    void setState(CarState newState)
+    // Função principal que controla as transições de estado
+    void definirEstado(EstadoCarro novoEstado)
     {
-        if (newState == currentState)
-            return;
+        if (novoEstado == estadoAtual)
+            return; // Já estamos nesse estado
 
-        currentState = newState;
-        stateStartTime = millis();
+        estadoAtual = novoEstado;
+        tempoInicioEstado = millis(); // Reseta o cronômetro do estado
 
-        switch (currentState)
+        switch (estadoAtual)
         {
-        case CarState::OFF:
-            motors.stop();
-            lights.allOff();
-            lights.setCabinLight(cabin.getIsOpen());
-            display.printStatus("Batmobil", "Desligado.");
+        case EstadoCarro::DESLIGADO:
+            motores.parar();
+            luzes.desligarTudo();
+            luzes.definirLuzCabine(cabine.getEstaAberta()); // Mantém luz da cabine se aberta
+            tela.imprimirStatus("Batmobil", "Desligado.");
             break;
 
-        case CarState::RUNNING:
-            sound.playIgnition();
-            motors.setSpeed(BatmobilConfig::VELOCIDADE_BASE);
-            motors.forward();
-            lights.setStealthMode(false);
-            lights.setHeadlights(true);
-            lights.setTaillights(true);
-            lights.setTurboLight(false);
-            display.printStatus("Sistema ATIVO", "Velocidade base");
+        case EstadoCarro::LIGADO:
+            som.tocarIgnicao();
+            motores.definirVelocidade(BatmobilConfig::VELOCIDADE_BASE);
+            motores.paraFrente();
+            luzes.definirModoFurtivo(false); // Desativa modo furtivo
+            luzes.definirFarois(true);
+            luzes.definirLanternas(true);
+            luzes.definirLuzTurbo(false);
+            tela.imprimirStatus("Sistema ATIVO", "Velocidade base");
             break;
 
-        case CarState::TURBO:
-            sound.playTurbo();
-            motors.setSpeed(BatmobilConfig::VELOCIDADE_TURBO);
-            motors.forward();
-            lights.setTurboLight(true);
-            display.printStatus("TURBO ATIVADO", "");
+        case EstadoCarro::TURBO:
+            som.tocarTurbo();
+            motores.definirVelocidade(BatmobilConfig::VELOCIDADE_TURBO);
+            motores.paraFrente();
+            luzes.definirLuzTurbo(true);
+            tela.imprimirStatus("TURBO ATIVADO", "");
             break;
 
-        case CarState::STEALTH:
-            motors.setSpeed(BatmobilConfig::VELOCIDADE_STEALTH);
-            motors.forward();
-            lights.setStealthMode(true);
-            display.printStatus("Modo Furtivo", "");
+        case EstadoCarro::FURTIVO:
+            motores.definirVelocidade(BatmobilConfig::VELOCIDADE_STEALTH);
+            motores.paraFrente();
+            luzes.definirModoFurtivo(true); // Ativa modo furtivo (apaga luzes)
+            tela.imprimirStatus("Modo Furtivo", "");
             break;
 
-        case CarState::AVOIDING:
-            motors.stop();
-            sound.playBeep();
-            display.printStatus("OBSTACULO", "Desviando...");
-            currentAvoidState = AvoidState::START;
-            avoidStepTime = millis();
+        case EstadoCarro::DESVIANDO:
+            motores.parar();
+            som.tocarBeep();
+            tela.imprimirStatus("OBSTACULO", "Desviando...");
+            estadoDesvioAtual = EstadoDesvio::INICIO;
+            tempoPassoDesvio = millis();
             break;
         }
     }
 
-    void checkForObstacle()
+    void verificarObstaculo()
     {
-        if (sensor.getDistance() < BatmobilConfig::DISTANCIA_OBSTACULO)
+        if (sensor.obterDistancia() < BatmobilConfig::DISTANCIA_OBSTACULO)
         {
-            setState(CarState::AVOIDING);
+            definirEstado(EstadoCarro::DESVIANDO);
         }
     }
 
-    void runAvoidanceManeuver(unsigned long now)
+    void executarManobraDesvio(unsigned long agora)
     {
-        switch (currentAvoidState)
+        switch (estadoDesvioAtual)
         {
-        case AvoidState::START:
-            motors.setSpeed(BatmobilConfig::VELOCIDADE_BASE);
-            motors.reverse();
-            sound.playReverse();
-            currentAvoidState = AvoidState::REVERSING;
-            avoidStepTime = now;
+        case EstadoDesvio::INICIO:
+            // Começa dando ré
+            motores.definirVelocidade(BatmobilConfig::VELOCIDADE_BASE);
+            motores.paraTras();
+            som.tocarMarchaRe();
+            estadoDesvioAtual = EstadoDesvio::INDO_PARA_TRAS;
+            tempoPassoDesvio = agora;
             break;
 
-        case AvoidState::REVERSING:
-            if (now - avoidStepTime > BatmobilConfig::TEMPO_RE)
+        case EstadoDesvio::INDO_PARA_TRAS:
+            // Se deu ré pelo tempo suficiente
+            if (agora - tempoPassoDesvio > BatmobilConfig::TEMPO_MARCHA_RE)
             {
-                motors.turnLeft();
-                currentAvoidState = AvoidState::TURNING;
-                avoidStepTime = now;
+                // Para e começa a girar
+                motores.virarEsquerda();
+                estadoDesvioAtual = EstadoDesvio::VIRANDO;
+                tempoPassoDesvio = agora;
             }
             break;
 
-        case AvoidState::TURNING:
-            if (now - avoidStepTime > BatmobilConfig::TEMPO_GIRAR)
+        case EstadoDesvio::VIRANDO:
+            // Se girou pelo tempo suficiente
+            if (agora - tempoPassoDesvio > BatmobilConfig::TEMPO_GIRAR)
             {
-                motors.stop();
-                currentAvoidState = AvoidState::RESUMING;
+                // Para o carro
+                motores.parar();
+                estadoDesvioAtual = EstadoDesvio::RETOMANDO;
             }
             break;
 
-        case AvoidState::RESUMING:
-            setState(CarState::RUNNING);
+        case EstadoDesvio::RETOMANDO:
+            // Volta ao estado normal de "LIGADO"
+            definirEstado(EstadoCarro::LIGADO);
             break;
         }
     }
 };
 
+// --- Criação do Objeto Principal ---
 Batmobil batmobil;
 
+// --- Função de Configuração Inicial do Arduino ---
 void setup()
 {
-    batmobil.init();
+    batmobil.inicializar();
 }
 
+// --- Função de Loop Principal do Arduino ---
 void loop()
 {
-    batmobil.update();
+    batmobil.atualizar();
 }
